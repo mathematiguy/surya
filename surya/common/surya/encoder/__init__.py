@@ -77,8 +77,10 @@ class Qwen2_5_VisionPatchEmbed(nn.Module):
 class Qwen2_5_VisionRotaryEmbedding(nn.Module):
     def __init__(self, dim: int, theta: float = 10000.0) -> None:
         super().__init__()
+        # on the CPU explicitly, as under transformers 4: transformers 5 builds models on the meta device,
+        # and this plain tensor (not a weight or buffer) would never be materialised
         self.inv_freq = 1.0 / (
-            theta ** (torch.arange(0, dim, 2, dtype=torch.float) / dim)
+            theta ** (torch.arange(0, dim, 2, dtype=torch.float, device="cpu") / dim)
         )
 
     def forward(self, seqlen: int) -> torch.Tensor:

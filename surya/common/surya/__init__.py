@@ -2,6 +2,7 @@ import warnings
 from typing import Optional, Tuple, TypedDict
 from dataclasses import dataclass
 
+import transformers
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -22,6 +23,9 @@ from surya.settings import settings
 from surya.logging import get_logger
 
 logger = get_logger()
+
+
+TRANSFORMERS_5 = int(transformers.__version__.split(".")[0]) >= 5
 
 
 @dataclass
@@ -104,7 +108,11 @@ class SuryaModel(S3DownloaderMixin, SuryaPreTrainedModel):
     _supports_static_cache = True
     _supports_attention_backend = True
     main_input_name = "input_ids"
-    _tied_weights_keys = ["lm_head.weight"]
+    # transformers 5 declares tied weights as {tied: source} and registers them in post_init; 4 takes a
+    # list and ties through tie_weights below. The head is tied to the token embedding in both.
+    _tied_weights_keys = (
+        {"lm_head.weight": "embedder.token_embed.weight"} if TRANSFORMERS_5 else ["lm_head.weight"]
+    )
 
     def __init__(
         self,
@@ -160,12 +168,17 @@ class SuryaModel(S3DownloaderMixin, SuryaPreTrainedModel):
                 ]
             )
 
-    def tie_weights(self):
-        self._tie_weights()
+        if TRANSFORMERS_5:      # registers the tied weights and other static properties
+            self.post_init()
 
-    def _tie_weights(self):
-        # Tie weights of lm head and token embedder
-        self._tie_or_clone_weights(self.lm_head, self.embedder.token_embed)
+    if not TRANSFORMERS_5:      # transformers 5 ties from _tied_weights_keys itself
+
+        def tie_weights(self):
+            self._tie_weights()
+
+        def _tie_weights(self):
+            # Tie weights of lm head and token embedder
+            self._tie_or_clone_weights(self.lm_head, self.embedder.token_embed)
 
     def get_output_embeddings(self) -> nn.Module:
         return self.lm_head

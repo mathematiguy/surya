@@ -11,7 +11,7 @@ from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
 from transformers.modeling_outputs import (
     BaseModelOutputWithPast,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+from surya.common.rope_compat import rope_init_fn
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import (
@@ -343,9 +343,11 @@ class Qwen2RotaryEmbedding(nn.Module):
         self.original_max_seq_len = config.max_position_embeddings
 
         self.config = config
-        self.rope_init_fn = ROPE_INIT_FUNCTIONS[self.rope_type]
+        self.rope_init_fn = rope_init_fn(self.rope_type)
 
-        inv_freq, self.attention_scaling = self.rope_init_fn(self.config, device)
+        # device None meant the CPU under transformers 4; transformers 5 builds models on the meta device and
+        # does not materialise this non-persistent buffer, so compute it on the CPU explicitly
+        inv_freq, self.attention_scaling = self.rope_init_fn(self.config, device if device is not None else "cpu")
         self.register_buffer("inv_freq", inv_freq, persistent=False)
         self.original_inv_freq = self.inv_freq
 
@@ -431,6 +433,13 @@ class Qwen2PreTrainedModel(SuryaPreTrainedModel):
             module.weight.data.normal_(mean=0.0, std=std)
             if module.padding_idx is not None:
                 module.weight.data[module.padding_idx].zero_()
+        elif isinstance(module, Qwen2RotaryEmbedding):
+            # transformers 5 leaves non-persistent buffers uninitialised after loading and fills them here;
+            # recompute the RoPE frequencies as __init__ does (transformers 4 never calls this for them)
+            inv_freq, _ = module.rope_init_fn(module.config, module.inv_freq.device)
+            with torch.no_grad():
+                module.inv_freq.copy_(inv_freq)
+            module.original_inv_freq = module.inv_freq
 
 
 class SuryaDecoderModel(Qwen2PreTrainedModel):
@@ -444,7 +453,7 @@ class SuryaDecoderModel(Qwen2PreTrainedModel):
 
     def __init__(self, config: SuryaDecoderConfig):
         super().__init__(config)
-        self.padding_idx = config.pad_token_id
+        self.padding_idx = getattr(config, "pad_token_id", None)  # transformers 5 no longer defaults it to None
         self.vocab_size = config.vocab_size
 
         self.layers = nn.ModuleList(

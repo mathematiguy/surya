@@ -631,7 +631,7 @@ class SuryaADETRDecoderModel(SuryaADETRDecoderPreTrainedModel):
         static_cache: bool = False,
     ):
         super().__init__(config)
-        self.padding_idx = config.pad_token_id
+        self.padding_idx = getattr(config, "pad_token_id", None)  # transformers 5 no longer defaults it to None
         self.vocab_size = config.vocab_size
         self.causal = config.causal
 
